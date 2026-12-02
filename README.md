@@ -218,8 +218,9 @@ All experimental findings are automatically written to `Results/`:
   ```powershell
   uv run python -m Scripts.shap_share_figure --classes 2 4 6
   ```
-  Each figure carries the class count and the balance mode in its title, and the files are written as
-  `Results/shap/figures/shap_share_seed_interval_{n}_classes_{mode}.png` and `.pdf`.
+  Each figure carries the class count and the balance mode in its title, and the files are written next to the
+  attribution they read, as `Results/shap/classes_{n}/{mode}/figures/shap_share_seed_interval_{n}_classes_{mode}.png`
+  and `.pdf`.
 
 ### Attribution Outputs (`Results/shap/`)
 
@@ -259,7 +260,7 @@ All experimental findings are automatically written to `Results/`:
      `hyperparameters` is empty for a configuration run with `--n-trials 0`, which keeps the library defaults.
 
 8. **`classes_{n}/{mode}/figures/`**:
-   - High-resolution (300 DPI) grouped bars of the mean share per KPI and scenario, written as
-     `shap_share_classes_{n}.png` and `.pdf`. The chart with the interval across seeds is kept apart, under
-     `Results/shap/figures/`, and is drawn by `Scripts/shap_share_figure.py`.
+   - High-resolution (300 DPI) charts of the mean share per KPI. `shap_share_classes_{n}.png` and `.pdf` hold the
+     grouped bars per scenario. `shap_share_seed_interval_{n}_classes_{mode}.png` and `.pdf` hold the bars with the
+     interval across seeds, drawn by `Scripts/shap_share_figure.py`.
 

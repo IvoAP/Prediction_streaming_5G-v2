@@ -2,7 +2,8 @@
 
 Reads the per-seed attribution written by `Scripts/shap_analysis.py`. Each bar is
 the mean over seeds and its whisker the 2.5th to 97.5th percentile over seeds, so
-the figure shows the spread across runs and not only the central value.
+the figure shows the spread across runs and not only the central value. The files
+land in `classes_{n}/{mode}/figures/`, next to the attribution table they read.
 """
 
 import argparse
@@ -41,7 +42,7 @@ TITLE_SIZE = 10
 LABEL_SIZE = 9
 VALUE_SIZE = 8
 RESULTS_DIR = Path("Results") / "shap"
-OUTPUT_DIR = RESULTS_DIR / "figures"
+OUTPUT_DIR = RESULTS_DIR
 
 
 def draw_panel(
@@ -118,7 +119,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR,
                         help="Directory holding classes_{n} (default: %(default)s).")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR,
-                        help="Directory for the PNG and PDF files (default: %(default)s).")
+                        help="Results root; each figure lands in classes_{n}/{mode}/figures (default: %(default)s).")
     return parser.parse_args()
 
 
@@ -135,6 +136,7 @@ def main() -> None:
     figure.subplots_adjust(**LAYOUT)
 
     for num_classes in args.classes:
+        figures_dir = args.output_dir / f"classes_{num_classes}" / mode / "figures"
         path = args.results_dir / f"classes_{num_classes}" / mode / "shap_importance.csv"
         if not path.exists():
             raise SystemExit(f"{path} not found; run Scripts.shap_analysis for {num_classes} classes first")
@@ -142,6 +144,7 @@ def main() -> None:
         missing = [scenario for scenario in SCENARIOS if scenario not in set(frame["scenario"])]
         if missing:
             raise SystemExit(f"{path} has no rows for: {', '.join(missing)}")
+        figures_dir.mkdir(parents=True, exist_ok=True)
         x_ticks, x_limit = axis_span(frame)
         for ax, scenario in zip(axes.ravel(), SCENARIOS):
             draw_panel(
@@ -155,7 +158,7 @@ def main() -> None:
         figure.suptitle(f"{num_classes} classes, {balance_label}", y=TITLE_Y, fontsize=TITLE_SIZE,
                         fontweight="bold")
 
-        stem = args.output_dir / f"shap_share_seed_interval_{num_classes}_classes_{mode}"
+        stem = figures_dir / f"shap_share_seed_interval_{num_classes}_classes_{mode}"
         figure.savefig(f"{stem}.png", dpi=300)
         figure.savefig(f"{stem}.pdf", dpi=300)
         print(f"-> {num_classes} classes: {stem}.png, {stem}.pdf")
