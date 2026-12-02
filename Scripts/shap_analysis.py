@@ -52,6 +52,7 @@ KPI_FAMILIES = {
 }
 FAMILIES = ("power", "quality")
 OUTPUT_DIR = Path("Results") / "shap"
+CACHE_DIR_NAME = "_runs"
 
 
 def positive_int(value: str) -> int:
@@ -120,6 +121,65 @@ def ensure_datasets(num_classes: int) -> None:
     paths = get_dataset_map(num_classes=num_classes, use_smote=False)
     if any(not path.exists() for path in paths.values()):
         generate_all_resolution_datasets(target_classes=(num_classes,))
+
+
+def write_tables(directory: Path, tables: dict[str, pd.DataFrame]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, table in tables.items():
+        table.to_csv(directory / f"{name}.csv", index=False)
+
+
+def run_cache_path(output_dir: Path, mode: str, scenario: str, num_classes: int, seed: int) -> Path:
+    scenario_slug = scenario.lower().replace(" ", "_")
+    return output_dir / CACHE_DIR_NAME / mode / f"classes_{num_classes}" / scenario_slug / f"seed_{seed}.json"
+
+
+def run_fingerprint(args: argparse.Namespace, num_classes: int, seed: int, params: dict) -> dict:
+    """Everything that changes the numbers of a run; an entry with another value is stale."""
+    return {
+        "model": args.model,
+        "num_classes": num_classes,
+        "seed": seed,
+        "n_shap": args.n_shap,
+        "n_bootstrap": args.n_bootstrap,
+        "perturbation": args.perturbation,
+        "background_size": args.background_size,
+        "permutation": args.permutation,
+        "use_smote": args.use_smote,
+        "hyperparameters": params,
+    }
+
+
+def load_cached_run(path: Path, fingerprint: dict) -> dict | None:
+    """Cached run, when the file exists and was produced by the same configuration."""
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    if payload.get("fingerprint") != fingerprint:
+        return None
+    run = payload["run"]
+    run["mean_abs"] = np.asarray(run["mean_abs"], dtype=float)
+    run["dominance"] = np.asarray(run["dominance"], dtype=float)
+    return run
+
+
+def save_cached_run(path: Path, fingerprint: dict, run: dict) -> None:
+    """Atomic write, so an interrupted run leaves no half file behind."""
+    payload = {
+        "fingerprint": fingerprint,
+        "run": {
+            **{key: value for key, value in run.items() if key not in ("mean_abs", "dominance")},
+            "mean_abs": [float(value) for value in run["mean_abs"]],
+            "dominance": [float(value) for value in run["dominance"]],
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, default=str), encoding="utf-8")
+    temporary.replace(path)
 
 
 def multiclass_aggregation(values: np.ndarray) -> np.ndarray:
@@ -860,9 +920,18 @@ def main() -> None:
     else:
         seed_note = "default list " + ", ".join(str(seed) for seed in args.seeds)
     mode = "With_SMOTE" if args.use_smote else "Without_SMOTE"
+    output_dir = args.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     for num_classes in args.classes:
         ensure_datasets(num_classes)
+
+    params_cache_path = output_dir / CACHE_DIR_NAME / f"params_{mode}.json"
+    tuning = {"model": args.model, "n_trials": args.n_trials}
+    stored_params = (
+        json.loads(params_cache_path.read_text(encoding="utf-8")) if params_cache_path.exists() else {}
+    )
+    tuned_params = stored_params.get("params", {}) if stored_params.get("tuning") == tuning else {}
 
     importance_rows: list[dict] = []
     per_class_rows: list[dict] = []
@@ -874,8 +943,9 @@ def main() -> None:
 
     for num_classes in args.classes:
         for scenario in args.scenarios:
-            params: dict = {}
-            if args.n_trials > 0:
+            config_key = f"{scenario}|{num_classes}"
+            params: dict = tuned_params.get(config_key, {})
+            if args.n_trials > 0 and config_key not in tuned_params:
                 X_train, _, y_train, _ = load_and_preprocess_dataset(
                     dataset_key=scenario, num_classes=num_classes, use_smote=args.use_smote,
                     random_state=args.seeds[0],
@@ -884,11 +954,25 @@ def main() -> None:
                 print(f"[OPTUNA] {scenario} | {num_classes} classes | {args.model}: {params}")
                 del X_train, y_train
                 gc.collect()
-            params_by_config[f"{scenario}|{num_classes}"] = params
+                tuned_params[config_key] = params
+                params_cache_path.parent.mkdir(parents=True, exist_ok=True)
+                params_cache_path.write_text(
+                    json.dumps({"tuning": tuning, "params": tuned_params}, indent=2, default=str),
+                    encoding="utf-8",
+                )
+            params_by_config[config_key] = params
 
             runs = []
+            reused = 0
             for seed in args.seeds:
-                run = explain_run(scenario, num_classes, args.model, params, seed, args)
+                fingerprint = run_fingerprint(args, num_classes, seed, params)
+                cache_path = run_cache_path(output_dir, mode, scenario, num_classes, seed)
+                run = load_cached_run(cache_path, fingerprint)
+                if run is None:
+                    run = explain_run(scenario, num_classes, args.model, params, seed, args)
+                    save_cached_run(cache_path, fingerprint, run)
+                else:
+                    reused += 1
                 runs.append(run)
                 importance_rows.extend(run["importance"])
                 per_class_rows.extend(run["per_class"])
@@ -900,6 +984,8 @@ def main() -> None:
                     f"top={run['top_feature']} share={run['top_share']:.3f} "
                     f"dominance={run['top_dominance']:.3f}"
                 )
+            if reused:
+                print(f"[CACHE] {scenario} | {num_classes} classes: {reused} of {len(args.seeds)} runs reused")
 
             stability_rows.append(stability_row(scenario, num_classes, args.model, runs, args))
 
@@ -920,38 +1006,36 @@ def main() -> None:
     stability = pd.DataFrame(stability_rows)
     comparison = comparison_table(importance, permutation)
 
-    output_dir = args.output_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
-    importance.to_csv(output_dir / "shap_importance.csv", index=False)
-    per_class.to_csv(output_dir / "shap_per_class.csv", index=False)
-    dependence.to_csv(output_dir / "shap_dependence.csv", index=False)
-    permutation.to_csv(output_dir / "shap_permutation.csv", index=False)
-    bootstrap.to_csv(output_dir / "shap_bootstrap.csv", index=False)
-    stability.to_csv(output_dir / "shap_stability.csv", index=False)
-    comparison.to_csv(output_dir / "shap_feature_comparison.csv", index=False)
+    across_classes, mobility = comparison_pivots(stability)
+    class_tables = {
+        "shap_importance": importance,
+        "shap_per_class": per_class,
+        "shap_dependence": dependence,
+        "shap_permutation": permutation,
+        "shap_bootstrap": bootstrap,
+        "shap_stability": stability,
+        "shap_feature_comparison": comparison,
+    }
+    tables = {
+        **class_tables,
+        "shap_across_class_counts": across_classes,
+        "shap_across_mobility": mobility,
+    }
+    write_tables(output_dir, tables)
+    write_tables(output_dir / mode, tables)
 
     for num_classes in args.classes:
         class_dir = output_dir / f"classes_{num_classes}" / mode
-        class_dir.mkdir(parents=True, exist_ok=True)
-        importance[importance["num_classes"] == num_classes].to_csv(class_dir / "shap_importance.csv", index=False)
-        per_class[per_class["num_classes"] == num_classes].to_csv(class_dir / "shap_per_class.csv", index=False)
-        dependence[dependence["num_classes"] == num_classes].to_csv(class_dir / "shap_dependence.csv", index=False)
-        if not bootstrap.empty:
-            bootstrap[bootstrap["num_classes"] == num_classes].to_csv(
-                class_dir / "shap_bootstrap.csv", index=False
-            )
-        stability[stability["num_classes"] == num_classes].to_csv(class_dir / "shap_stability.csv", index=False)
-        comparison[comparison["num_classes"] == num_classes].to_csv(
-            class_dir / "shap_feature_comparison.csv", index=False
+        write_tables(
+            class_dir,
+            {name: table[table["num_classes"] == num_classes] for name, table in class_tables.items()},
         )
         plot_share(importance, num_classes, class_dir / "figures", mode)
 
-    across_classes, mobility = comparison_pivots(stability)
-    across_classes.to_csv(output_dir / "shap_across_class_counts.csv", index=False)
-    mobility.to_csv(output_dir / "shap_across_mobility.csv", index=False)
-    write_run_config(output_dir / "run_config.json", args, params_by_config)
-    write_summary(output_dir / "summary.md", importance, stability, per_class, across_classes, mobility,
-                  args.classes, seed_note, mode, args)
+    for directory in (output_dir, output_dir / mode):
+        write_run_config(directory / "run_config.json", args, params_by_config)
+        write_summary(directory / "summary.md", importance, stability, per_class, across_classes, mobility,
+                      args.classes, seed_note, mode, args)
 
     print(f"\n[OK] Attribution tables and summary written to: {output_dir}")
     print(stability[["scenario", "num_classes", "top_feature", "seed_agreement", "permutation_top1_match"]])
