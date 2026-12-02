@@ -30,10 +30,11 @@ LAYOUT = {
     "left": 0.0729,
     "right": 0.9877,
     "bottom": 0.0884,
-    "top": 0.9507,
+    "top": 0.9160,
     "wspace": 0.1924,
     "hspace": 0.1680,
 }
+TITLE_Y = 0.9820
 TITLE_SIZE = 10
 LABEL_SIZE = 9
 VALUE_SIZE = 8
@@ -104,9 +105,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_mode(use_smote: bool) -> str:
+    return "With_SMOTE" if use_smote else "Without_SMOTE"
+
+
 def main() -> None:
     args = parse_args()
-    mode = "With_SMOTE" if args.use_smote else "Without_SMOTE"
+    mode = resolve_mode(args.use_smote)
+    balance_label = "with SMOTE" if args.use_smote else "without SMOTE"
     args.output_dir.mkdir(parents=True, exist_ok=True)
     figure, axes = plt.subplots(2, 2, figsize=FIGURE_INCHES)
     figure.subplots_adjust(**LAYOUT)
@@ -116,10 +122,15 @@ def main() -> None:
         if not path.exists():
             raise FileNotFoundError(f"{path} not found; run Scripts.shap_analysis for {num_classes} classes first")
         frame = pd.read_csv(path)
+        missing = [scenario for scenario in SCENARIOS if scenario not in set(frame["scenario"])]
+        if missing:
+            raise SystemExit(f"{path} has no rows for: {', '.join(missing)}")
         for ax, scenario in zip(axes.ravel(), SCENARIOS):
             draw_panel(ax, frame[frame["scenario"] == scenario], scenario, show_xlabel=ax in axes[1])
+        figure.suptitle(f"{num_classes} classes, {balance_label}", y=TITLE_Y, fontsize=TITLE_SIZE,
+                        fontweight="bold")
 
-        stem = args.output_dir / f"shap-share-{num_classes}-classes"
+        stem = args.output_dir / f"shap_share_seed_interval_{num_classes}_classes_{mode}"
         figure.savefig(f"{stem}.png", dpi=300)
         figure.savefig(f"{stem}.pdf", dpi=300)
         print(f"-> {num_classes} classes: {stem}.png, {stem}.pdf")

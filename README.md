@@ -218,6 +218,8 @@ All experimental findings are automatically written to `Results/`:
   ```powershell
   uv run python -m Scripts.shap_share_figure --classes 2 4 6
   ```
+  Each figure carries the class count and the balance mode in its title, and the files are written as
+  `Results/shap/figures/shap_share_seed_interval_{n}_classes_{mode}.png` and `.pdf`.
 
 ### Attribution Outputs (`Results/shap/`)
 
