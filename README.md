@@ -229,18 +229,37 @@ All experimental findings are automatically written to `Results/`:
 2. **`shap_per_class.csv`**:
    - Attribution per class under three sample scopes: `all` (every sample), `predicted` (samples the model places in
      the class) and `true` (samples whose real label is the class). The share is normalised inside each scope, so the
-     class ranking and the scenario ranking can be compared without mixing denominators.
+     class ranking and the scenario ranking can be compared without mixing denominators. A class only supports a
+     conclusion when the same KPI leads in at least 80% of the seeds and the class holds at least 30 sessions in
+     every seed, which is the `meets_criterion` column of the verdict table in `summary.md`; below that the class is
+     listed but does not carry the conclusion. A class the model never predicts leaves `predicted_top_kpi` and
+     `scope_match` blank, and the two-class scenario reports the global ranking only, because its two columns are
+     symmetric by construction.
 
-3. **`shap_bootstrap.csv`** and **`shap_stability.csv`**:
-   - Seed intervals, top-1 rate, seed agreement, and the permutation cross-check per configuration.
+3. **`shap_dependence.csv`**:
+   - Signed contribution of the leading KPI per quantile bin (up to ten) of its own value, per run, used to read the
+     shape of the relationship instead of only its size.
 
-4. **`shap_feature_comparison.csv`** and **`shap_across_*.csv`**:
-   - KPI family totals and the comparison across class counts and mobility scenarios.
+4. **`shap_permutation.csv`** and **`shap_feature_comparison.csv`**:
+   - Permutation importance per run and its side-by-side with the attribution share, at KPI and at KPI-family level.
+     Under `--no-permutation` the permutation table keeps its header with no rows, and the permutation columns of
+     `shap_stability.csv` stay blank.
 
-5. **`summary.md`**:
-   - Declared configuration, the ranking per scenario with the criterion check, and the ranking per class: top KPI,
-     gap to the runner-up, seed agreement and the criterion over the classes with at least 30 samples.
+5. **`shap_bootstrap.csv`** and **`shap_stability.csv`**:
+   - Bootstrap intervals of the shares and of the top-1 gap, the spread of the share across seeds (minimum, maximum
+     and standard deviation), top-1 rate, seed agreement, and the permutation cross-check per configuration.
 
-6. **`classes_{n}/{mode}/figures/`**:
-   - High-resolution (300 DPI) bar charts of the mean share per KPI with the interval across seeds, in **PNG** and **PDF**.
+6. **`shap_across_*.csv`** and **`summary.md`**:
+   - The comparison across class counts and mobility scenarios, and the same readings in prose: declared
+     configuration, the ranking per scenario with the criterion check, and the ranking per class with top KPI, the
+     margin over its best competitor, seed agreement and the criterion over the classes with at least 30 samples.
+
+7. **`run_config.json`**:
+   - The configuration of the run and the generated seed list, so the tables can be reproduced exactly.
+     `hyperparameters` is empty for a configuration run with `--n-trials 0`, which keeps the library defaults.
+
+8. **`classes_{n}/{mode}/figures/`**:
+   - High-resolution (300 DPI) grouped bars of the mean share per KPI and scenario, written as
+     `shap_share_classes_{n}.png` and `.pdf`. The chart with the interval across seeds is kept apart, under
+     `Results/shap/figures/`, and is drawn by `Scripts/shap_share_figure.py`.
 
