@@ -23,6 +23,8 @@ ERROR_COLOR = "#333333"
 CI_QUANTILES = (0.025, 0.975)
 X_TICKS = np.arange(0, 31, 5)
 X_LIMIT = (0, 34)
+TICK_STEP = 5
+TICK_PAD = 4
 VALUE_OFFSET = 1.1
 BAR_HEIGHT = 0.62
 FIGURE_INCHES = (8.0934, 5.8834)
@@ -42,13 +44,19 @@ RESULTS_DIR = Path("Results") / "shap"
 OUTPUT_DIR = RESULTS_DIR / "figures"
 
 
-def draw_panel(ax: plt.Axes, block: pd.DataFrame, title: str, show_xlabel: bool) -> None:
+def draw_panel(
+    ax: plt.Axes,
+    block: pd.DataFrame,
+    title: str,
+    show_xlabel: bool,
+    x_ticks: np.ndarray,
+    x_limit: tuple[float, float],
+) -> None:
     """Draw one scenario panel: descending bars, the top KPI highlighted, and the seed interval."""
     grouped = block.groupby("feature")["share"]
     means = grouped.mean().sort_values(ascending=False) * 100
-    quantiles = grouped.quantile(list(CI_QUANTILES)).unstack()
-    low = quantiles[CI_QUANTILES[0]].reindex(means.index).to_numpy() * 100
-    high = quantiles[CI_QUANTILES[1]].reindex(means.index).to_numpy() * 100
+    low = grouped.quantile(CI_QUANTILES[0]).reindex(means.index).to_numpy() * 100
+    high = grouped.quantile(CI_QUANTILES[1]).reindex(means.index).to_numpy() * 100
 
     positions = np.arange(len(means))[::-1]
     ax.barh(
@@ -80,9 +88,9 @@ def draw_panel(ax: plt.Axes, block: pd.DataFrame, title: str, show_xlabel: bool)
         )
 
     ax.set_yticks(positions, means.index, fontsize=TITLE_SIZE)
-    ax.set_xticks(X_TICKS)
+    ax.set_xticks(x_ticks)
     ax.tick_params(axis="x", labelsize=TITLE_SIZE)
-    ax.set_xlim(*X_LIMIT)
+    ax.set_xlim(*x_limit)
     ax.set_title(title, fontsize=TITLE_SIZE)
     ax.grid(axis="x", color=GRID_COLOR, linewidth=0.5)
     ax.set_axisbelow(True)
@@ -90,6 +98,15 @@ def draw_panel(ax: plt.Axes, block: pd.DataFrame, title: str, show_xlabel: bool)
         ax.set_xlabel("Share of total mean |SHAP| (%)", fontsize=LABEL_SIZE)
     else:
         ax.tick_params(labelbottom=False)
+
+
+def axis_span(frame: pd.DataFrame) -> tuple[np.ndarray, tuple[float, float]]:
+    """Ticks and limits that cover the widest interval of the four panels."""
+    peak = float(frame.groupby("feature")["share"].quantile(CI_QUANTILES[1]).max() * 100)
+    if peak <= X_LIMIT[1]:
+        return X_TICKS, X_LIMIT
+    upper = int(np.ceil(peak / TICK_STEP) * TICK_STEP + TICK_PAD)
+    return np.arange(0, upper - TICK_PAD + 1, TICK_STEP), (X_LIMIT[0], upper)
 
 
 def parse_args() -> argparse.Namespace:
@@ -120,13 +137,21 @@ def main() -> None:
     for num_classes in args.classes:
         path = args.results_dir / f"classes_{num_classes}" / mode / "shap_importance.csv"
         if not path.exists():
-            raise FileNotFoundError(f"{path} not found; run Scripts.shap_analysis for {num_classes} classes first")
+            raise SystemExit(f"{path} not found; run Scripts.shap_analysis for {num_classes} classes first")
         frame = pd.read_csv(path)
         missing = [scenario for scenario in SCENARIOS if scenario not in set(frame["scenario"])]
         if missing:
             raise SystemExit(f"{path} has no rows for: {', '.join(missing)}")
+        x_ticks, x_limit = axis_span(frame)
         for ax, scenario in zip(axes.ravel(), SCENARIOS):
-            draw_panel(ax, frame[frame["scenario"] == scenario], scenario, show_xlabel=ax in axes[1])
+            draw_panel(
+                ax,
+                frame[frame["scenario"] == scenario],
+                scenario,
+                show_xlabel=ax in axes[1],
+                x_ticks=x_ticks,
+                x_limit=x_limit,
+            )
         figure.suptitle(f"{num_classes} classes, {balance_label}", y=TITLE_Y, fontsize=TITLE_SIZE,
                         fontweight="bold")
 

@@ -511,17 +511,21 @@ def class_verdict_table(per_class: pd.DataFrame, num_classes: int) -> pd.DataFra
         agreement = float((top_rows["feature"] == consensus).sum() / group["seed"].nunique())
         consensus_rows = group[group["feature"] == consensus]
         by_seed = group.pivot_table(index="seed", columns="feature", values="share")
-        shares = np.sort(by_seed.to_numpy(), axis=1)[:, ::-1]
+        others = by_seed.drop(columns=consensus, errors="ignore")
+        # Margin of the reported KPI over its best competitor, not of whichever KPI led each
+        # seed: a negative value means the ranking of the class loses in some seeds.
+        gap = float((by_seed[consensus] - others.max(axis=1)).mean() * 100) if not others.empty else float("nan")
+        predicted_choice = predicted_top.get((scenario, label))
         rows.append({
             "scenario": scenario,
             "resolution_class": label,
             "n_samples": int(round(consensus_rows["n_samples"].mean())),
             "top_kpi": consensus,
             "top_share": float(consensus_rows["share"].mean()),
-            "top_gap_pp": float((shares[:, 0] - shares[:, 1]).mean() * 100) if shares.shape[1] > 1 else float("nan"),
+            "top_gap_pp": gap,
             "seed_agreement": agreement,
-            "predicted_top_kpi": predicted_top.get((scenario, label), ""),
-            "scope_match": predicted_top.get((scenario, label), "") == consensus,
+            "predicted_top_kpi": predicted_choice or "",
+            "scope_match": float("nan") if predicted_choice is None else predicted_choice == consensus,
             "meets_criterion": bool(
                 agreement >= STABILITY_SEED_FRACTION
                 and consensus_rows["n_samples"].min() >= MIN_CLASS_SAMPLES
@@ -595,7 +599,7 @@ def markdown_table(frame: pd.DataFrame) -> str:
 
 
 def plot_share(importance: pd.DataFrame, num_classes: int, output_dir: Path, mode: str) -> None:
-    """Grouped bars of the mean share per KPI and scenario, one panel per class count."""
+    """Grouped bars of the mean share per KPI and scenario, one class count per figure."""
     subset = importance[importance["num_classes"] == num_classes]
     averaged = subset.groupby(["scenario", "feature"], as_index=False)["share"].mean()
     figure = plt.figure(figsize=(9, 4.5))
@@ -608,7 +612,6 @@ def plot_share(importance: pd.DataFrame, num_classes: int, output_dir: Path, mod
     output_dir.mkdir(parents=True, exist_ok=True)
     plt.savefig(output_dir / f"shap_share_classes_{num_classes}.png", dpi=300)
     plt.savefig(output_dir / f"shap_share_classes_{num_classes}.pdf", dpi=300)
-    plt.close(figure)
     plt.close()
 
 
@@ -735,9 +738,11 @@ def write_summary(
             "",
             "Contribution toward each class, restricted to the sessions of that class",
             f"(`sample_scope = \"{PER_CLASS_SCOPE}\"`). `seed_agreement` is the fraction of seeds in which the",
-            "same KPI leads inside the class, `top_gap_pp` is the margin over the runner-up in percentage",
-            "points, and `predicted_top_kpi` repeats the reading conditioned on the prediction, so a",
-            "mismatch with `scope_match = False` exposes how much the answer depends on that choice.",
+            "same KPI leads inside the class, and `top_gap_pp` is the margin of that KPI over its best",
+            "competitor in percentage points, averaged over seeds: a negative margin means the class ranking",
+            "loses in some seeds. `predicted_top_kpi` repeats the reading conditioned on the prediction,",
+            "so a mismatch with `scope_match = False` exposes how much the answer depends on that choice;",
+            "a class the model never predicts leaves both blank.",
             f"`meets_criterion` also requires at least {MIN_CLASS_SAMPLES} sessions of the class in every seed,",
             "so a rare class is not ranked on a handful of rows.",
             "",
@@ -838,17 +843,19 @@ def parse_args() -> argparse.Namespace:
                         help="Attribution sample size per run (default: %(default)s).")
     parser.add_argument("--n-bootstrap", type=non_negative_int, default=DEFAULT_BOOTSTRAP,
                         help="Resamples of the explained rows; 0 disables the bootstrap check.")
-    parser.add_argument("--n-trials", type=int, default=0,
+    parser.add_argument("--n-trials", type=non_negative_int, default=0,
                         help="Optuna trials per scenario and class count; 0 keeps library defaults.")
     parser.add_argument("--smote", dest="use_smote", action="store_true",
                         help="Train on SMOTE-balanced data; the attribution sample stays real.")
     parser.add_argument("--perturbation", choices=["tree_path_dependent", "interventional"],
-                        default="tree_path_dependent", help="SHAP feature perturbation rule.")
+                        default="tree_path_dependent",
+                        help="SHAP feature perturbation rule (default: %(default)s).")
     parser.add_argument("--background-size", type=positive_int, default=100,
-                        help="Training rows used as background in interventional mode.")
+                        help="Training rows used as background in interventional mode (default: %(default)s).")
     parser.add_argument("--no-permutation", dest="permutation", action="store_false",
                         help="Skip the permutation-importance cross-check.")
-    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR,
+                        help="Directory for the tables and the summary (default: %(default)s).")
     return parser.parse_args()
 
 
@@ -908,7 +915,10 @@ def main() -> None:
     importance = pd.DataFrame(importance_rows)
     per_class = pd.DataFrame(per_class_rows)
     dependence = pd.DataFrame(dependence_rows)
-    permutation = pd.DataFrame(permutation_rows)
+    permutation = pd.DataFrame(permutation_rows, columns=[
+        "scenario", "num_classes", "model", "seed", "feature", "family",
+        "permutation_importance", "rank",
+    ])
     bootstrap = pd.DataFrame(bootstrap_rows)
     if bootstrap.empty:
         bootstrap = pd.DataFrame(columns=[
