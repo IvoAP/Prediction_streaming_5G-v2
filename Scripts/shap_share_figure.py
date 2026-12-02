@@ -1,9 +1,8 @@
 """Bar charts of the mean |SHAP| share per KPI, with the interval across seeds.
 
-Reads the per-seed attribution written by `Scripts/shap_analysis.py`. Each bar is
-the mean over seeds and its whisker the 2.5th to 97.5th percentile over seeds, so
-the figure shows the spread across runs and not only the central value. The files
-land in `classes_{n}/{mode}/figures/`, next to the attribution table they read.
+Each bar is the mean over seeds and its whisker the 2.5th to 97.5th percentile, so the
+spread across runs is visible and not only the central value. The files land in
+`classes_{n}/{mode}/figures/`, next to the attribution table they read.
 """
 
 import argparse

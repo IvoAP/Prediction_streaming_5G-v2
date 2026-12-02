@@ -1,9 +1,7 @@
 """SHAP attribution of the five radio KPIs across scenarios and class granularities.
 
 The explainer describes a fitted model, so every number is conditioned on the
-configuration that produced it: scenario, class count, model and seed. The
-reference, the attribution sample and the multiclass aggregation are declared in
-the generated summary and belong with any reported ranking.
+configuration that produced it: scenario, class count, model and seed.
 """
 
 import argparse
@@ -73,8 +71,7 @@ def non_negative_int(value: str) -> int:
 def resolve_seeds(args: argparse.Namespace) -> tuple[list[int], str]:
     """Explicit seeds win over the generated sequence; the fixed list is the fallback.
 
-    The generated sequence is deterministic from the master seed and is also written
-    to `run_config.json`, so the run stays reproducible even if numpy changes the stream.
+    The generated sequence is written to `run_config.json`, so the run stays reproducible.
     """
     if args.seeds is not None and args.n_seeds is not None:
         raise SystemExit("--seeds and --n-seeds are mutually exclusive")
@@ -103,11 +100,7 @@ def rank_descending(values: np.ndarray) -> np.ndarray:
 
 
 def scope_mask(scope: str, label: str, predicted: np.ndarray, truth: np.ndarray) -> np.ndarray:
-    """Rows that belong to the class under each reading of the per-class question.
-
-    `all` keeps the whole attribution sample, `predicted` keeps the sessions the model
-    assigns to the class and `true` keeps the sessions whose label is the class.
-    """
+    """Row mask for `all`, `predicted` (the model assigns the class) and `true` (the label is the class)."""
     if scope == "all":
         return np.ones(predicted.shape, dtype=bool)
     if scope == "predicted":
@@ -133,8 +126,7 @@ def multiclass_aggregation(values: np.ndarray) -> np.ndarray:
     """Mean of the absolute contribution over classes, per sample.
 
     Averaging the absolute value avoids cancelling classes that compete, and gives the
-    global importance and the dominance rate. The per-class breakdown is computed
-    separately, because it needs a restriction on the sessions of each class.
+    global importance and the dominance rate.
     """
     return np.abs(values).mean(axis=2)
 
@@ -142,9 +134,8 @@ def multiclass_aggregation(values: np.ndarray) -> np.ndarray:
 def bootstrap_attribution(per_sample: np.ndarray, seed: int, n_bootstrap: int) -> list[dict]:
     """Interval and lead margin over resamples of the explained rows.
 
-    The bootstrap is conditional on the fitted model and on the attribution
-    sample: it measures how much the ranking depends on those rows, not on how
-    much it depends on the seed (that is the job of the seed agreement).
+    It measures how much the ranking depends on those rows, not on the seed, which is
+    the job of the seed agreement.
     """
     if n_bootstrap <= 0:
         return []
@@ -488,8 +479,8 @@ def stability_criterion_table(importance: pd.DataFrame, num_classes: int, comple
 def class_verdict_table(per_class: pd.DataFrame, num_classes: int) -> pd.DataFrame:
     """Top KPI per class and scenario, with the agreement across seeds.
 
-    The reading declared in `PER_CLASS_SCOPE` is reported next to the one conditioned on
-    the prediction, so a mismatch shows how much the answer depends on that choice.
+    The reading declared in `PER_CLASS_SCOPE` sits next to the one conditioned on the
+    prediction, so a mismatch shows how much the answer depends on that choice.
     """
     columns = [
         "scenario", "resolution_class", "n_samples", "top_kpi", "top_share", "top_gap_pp",
