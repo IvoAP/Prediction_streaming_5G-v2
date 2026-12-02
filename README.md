@@ -225,7 +225,9 @@ All experimental findings are automatically written to `Results/`:
    - Per-seed share, rank, dominance rate, and direction correlation for each scenario, class count, and KPI.
 
 2. **`shap_per_class.csv`**:
-   - Class breakdown of the absolute contribution per KPI.
+   - Attribution per class under three sample scopes: `all` (every sample), `predicted` (samples the model places in
+     the class) and `true` (samples whose real label is the class). The share is normalised inside each scope, so the
+     class ranking and the scenario ranking can be compared without mixing denominators.
 
 3. **`shap_bootstrap.csv`** and **`shap_stability.csv`**:
    - Seed intervals, top-1 rate, seed agreement, and the permutation cross-check per configuration.
@@ -234,7 +236,8 @@ All experimental findings are automatically written to `Results/`:
    - KPI family totals and the comparison across class counts and mobility scenarios.
 
 5. **`summary.md`**:
-   - Declared configuration and the ranking per scenario, with the criterion check.
+   - Declared configuration, the ranking per scenario with the criterion check, and the ranking per class: top KPI,
+     gap to the runner-up, seed agreement and the criterion over the classes with at least 30 samples.
 
 6. **`classes_{n}/{mode}/figures/`**:
    - High-resolution (300 DPI) bar charts of the mean share per KPI with the interval across seeds, in **PNG** and **PDF**.

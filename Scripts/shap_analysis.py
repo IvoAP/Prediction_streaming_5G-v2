@@ -40,8 +40,11 @@ DEFAULT_BOOTSTRAP = 1000
 BOOTSTRAP_CHUNK = 200
 DEFAULT_CLASSES = (2, 4, 6)
 PERMUTATION_REPEATS = 3
-R2_REQUIRED_SCENARIOS = 3
-R2_SEED_FRACTION = 0.8
+STABILITY_REQUIRED_SCENARIOS = 3
+STABILITY_SEED_FRACTION = 0.8
+SAMPLE_SCOPES = ("all", "predicted", "true")
+PER_CLASS_SCOPE = "true"
+MIN_CLASS_SAMPLES = 30
 KPI_FAMILIES = {
     "RSRP": "power",
     "RSSI": "power",
@@ -68,7 +71,11 @@ def non_negative_int(value: str) -> int:
 
 
 def resolve_seeds(args: argparse.Namespace) -> tuple[list[int], str]:
-    """Explicit seeds win over the generated sequence; the fixed list is the fallback."""
+    """Explicit seeds win over the generated sequence; the fixed list is the fallback.
+
+    The generated sequence is deterministic from the master seed and is also written
+    to `run_config.json`, so the run stays reproducible even if numpy changes the stream.
+    """
     if args.seeds is not None and args.n_seeds is not None:
         raise SystemExit("--seeds and --n-seeds are mutually exclusive")
     if args.seeds is not None:
@@ -76,6 +83,9 @@ def resolve_seeds(args: argparse.Namespace) -> tuple[list[int], str]:
     if args.n_seeds is not None:
         rng = np.random.default_rng(args.master_seed)
         seeds = [int(value) for value in rng.integers(0, 2**31 - 1, size=args.n_seeds)]
+        if len(set(seeds)) != len(seeds):
+            # Duplicated seeds would silently repeat a run instead of adding a new one.
+            raise SystemExit("generated seeds repeated; change --master-seed")
         return seeds, "generated"
     return list(DEFAULT_SEEDS), "default"
 
@@ -92,6 +102,19 @@ def rank_descending(values: np.ndarray) -> np.ndarray:
     return pd.Series(-np.asarray(values, dtype=float)).rank(method="min").astype(int).to_numpy()
 
 
+def scope_mask(scope: str, label: str, predicted: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    """Rows that belong to the class under each reading of the per-class question.
+
+    `all` keeps the whole attribution sample, `predicted` keeps the sessions the model
+    assigns to the class and `true` keeps the sessions whose label is the class.
+    """
+    if scope == "all":
+        return np.ones(predicted.shape, dtype=bool)
+    if scope == "predicted":
+        return predicted == label
+    return truth == label
+
+
 def family_totals(by_feature: dict[str, float]) -> dict[str, float]:
     """Sum the contributions of the KPIs that measure the same physical quantity."""
     return {
@@ -106,16 +129,14 @@ def ensure_datasets(num_classes: int) -> None:
         generate_all_resolution_datasets(target_classes=(num_classes,))
 
 
-def multiclass_aggregation(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Mean of the absolute contribution over classes, per sample and per class.
+def multiclass_aggregation(values: np.ndarray) -> np.ndarray:
+    """Mean of the absolute contribution over classes, per sample.
 
-    The first output is the per-sample matrix used for global importance and
-    dominance; the second keeps the per-class values for the class breakdown.
-    Averaging the absolute value avoids cancelling classes that compete.
+    Averaging the absolute value avoids cancelling classes that compete, and gives the
+    global importance and the dominance rate. The per-class breakdown is computed
+    separately, because it needs a restriction on the sessions of each class.
     """
-    per_sample = np.abs(values).mean(axis=2)
-    per_class = np.abs(values).mean(axis=0)
-    return per_sample, per_class
+    return np.abs(values).mean(axis=2)
 
 
 def bootstrap_attribution(per_sample: np.ndarray, seed: int, n_bootstrap: int) -> list[dict]:
@@ -201,7 +222,7 @@ def explain_run(
             f"SHAP output classes ({values.shape[2]}) do not match model classes ({len(explained_classes)})"
         )
 
-    per_sample, per_class = multiclass_aggregation(values)
+    per_sample = multiclass_aggregation(values)
     mean_abs = per_sample.mean(axis=0)
     share = mean_abs / mean_abs.sum() if mean_abs.sum() > 0 else mean_abs
     rank = rank_descending(mean_abs)
@@ -220,7 +241,8 @@ def explain_run(
 
     # Direction and saturation are read on one declared class, the most frequent
     # prediction in the sample, so a sign keeps the same meaning across rows.
-    predicted = [str(label) for label in pipeline.predict(sample_frame)]
+    predicted = np.asarray([str(label) for label in pipeline.predict(sample_frame)])
+    truth = sample_labels.astype(str).to_numpy()
     reference_class = pd.Series(predicted).mode().iloc[0]
     reference_column = explained_classes.index(reference_class)
     signed = values[:, :, reference_column]
@@ -245,21 +267,29 @@ def explain_run(
     class_rows = []
     for label in CLASSES_BY_CONFIG[num_classes]:
         column = explained_classes.index(label)
-        class_rank = rank_descending(per_class[:, column])
-        class_share = per_class[:, column] / per_class[:, column].sum()
-        for position, feature in enumerate(FEATURE_COLUMNS):
-            class_rows.append({
-                "scenario": scenario,
-                "num_classes": num_classes,
-                "model": model_name,
-                "seed": seed,
-                "resolution_class": label,
-                "feature": feature,
-                "family": KPI_FAMILIES[feature],
-                "mean_abs_shap": float(per_class[position, column]),
-                "share": float(class_share[position]),
-                "rank": int(class_rank[position]),
-            })
+        magnitudes = np.abs(values[:, :, column])
+        for scope in SAMPLE_SCOPES:
+            rows_in_scope = scope_mask(scope, label, predicted, truth)
+            if not rows_in_scope.any():
+                continue
+            restricted = magnitudes[rows_in_scope].mean(axis=0)
+            class_rank = rank_descending(restricted)
+            class_share = restricted / restricted.sum()
+            for position, feature in enumerate(FEATURE_COLUMNS):
+                class_rows.append({
+                    "scenario": scenario,
+                    "num_classes": num_classes,
+                    "model": model_name,
+                    "seed": seed,
+                    "resolution_class": label,
+                    "sample_scope": scope,
+                    "n_samples": int(rows_in_scope.sum()),
+                    "feature": feature,
+                    "family": KPI_FAMILIES[feature],
+                    "mean_abs_shap": float(restricted[position]),
+                    "share": float(class_share[position]),
+                    "rank": int(class_rank[position]),
+                })
 
     top_position = int(np.argmax(mean_abs))
     top_feature = FEATURE_COLUMNS[top_position]
@@ -320,7 +350,7 @@ def explain_run(
 
     top_share = float(share[top_position])
     top_dominance = float(dominance[top_position])
-    del pipeline, estimator, explainer, values, per_sample, per_class, sample_frame
+    del pipeline, estimator, explainer, values, per_sample, sample_frame
     gc.collect()
 
     return {
@@ -431,7 +461,7 @@ def stability_row(scenario: str, num_classes: int, model_name: str, runs: list[d
 
 
 def stability_criterion_table(importance: pd.DataFrame, num_classes: int, complete_grid: bool) -> pd.DataFrame:
-    """Apply criterion R2: same KPI on top in most seeds and in 3 of the 4 scenarios."""
+    """Stability criterion: the same KPI leads in most seeds and in 3 of the 4 scenarios."""
     subset = importance[(importance["num_classes"] == num_classes) & (importance["rank"] == 1)]
     rows = []
     for feature in FEATURE_COLUMNS:
@@ -441,7 +471,7 @@ def stability_criterion_table(importance: pd.DataFrame, num_classes: int, comple
             total = group["seed"].nunique()
             count = int((group["feature"] == feature).sum())
             best_seed_agreement = max(best_seed_agreement, count / total)
-            if count >= int(np.ceil(R2_SEED_FRACTION * total)):
+            if count >= int(np.ceil(STABILITY_SEED_FRACTION * total)):
                 majority_scenarios += 1
         rows.append({
             "kpi": feature,
@@ -451,8 +481,56 @@ def stability_criterion_table(importance: pd.DataFrame, num_classes: int, comple
     table = pd.DataFrame(rows).sort_values(
         ["scenarios_with_majority", "best_seed_agreement"], ascending=False
     )
-    table["meets_criterion"] = complete_grid & (table["scenarios_with_majority"] >= R2_REQUIRED_SCENARIOS)
+    table["meets_criterion"] = complete_grid & (table["scenarios_with_majority"] >= STABILITY_REQUIRED_SCENARIOS)
     return table.reset_index(drop=True)
+
+
+def class_verdict_table(per_class: pd.DataFrame, num_classes: int) -> pd.DataFrame:
+    """Top KPI per class and scenario, with the agreement across seeds.
+
+    The reading declared in `PER_CLASS_SCOPE` is reported next to the one conditioned on
+    the prediction, so a mismatch shows how much the answer depends on that choice.
+    """
+    columns = [
+        "scenario", "resolution_class", "n_samples", "top_kpi", "top_share", "top_gap_pp",
+        "seed_agreement", "predicted_top_kpi", "scope_match", "meets_criterion",
+    ]
+    for_class = per_class[per_class["num_classes"] == num_classes]
+    subset = for_class[for_class["sample_scope"] == PER_CLASS_SCOPE]
+    if subset.empty:
+        return pd.DataFrame(columns=columns)
+    predicted = for_class[(for_class["sample_scope"] == "predicted") & (for_class["rank"] == 1)]
+    predicted_top = predicted.groupby(["scenario", "resolution_class"])["feature"].agg(
+        lambda values: values.mode().iloc[0]
+    ).to_dict()
+
+    rows = []
+    for (scenario, label), group in subset.groupby(["scenario", "resolution_class"]):
+        top_rows = group[group["rank"] == 1]
+        consensus = top_rows["feature"].mode().iloc[0]
+        agreement = float((top_rows["feature"] == consensus).sum() / group["seed"].nunique())
+        consensus_rows = group[group["feature"] == consensus]
+        by_seed = group.pivot_table(index="seed", columns="feature", values="share")
+        shares = np.sort(by_seed.to_numpy(), axis=1)[:, ::-1]
+        rows.append({
+            "scenario": scenario,
+            "resolution_class": label,
+            "n_samples": int(round(consensus_rows["n_samples"].mean())),
+            "top_kpi": consensus,
+            "top_share": float(consensus_rows["share"].mean()),
+            "top_gap_pp": float((shares[:, 0] - shares[:, 1]).mean() * 100) if shares.shape[1] > 1 else float("nan"),
+            "seed_agreement": agreement,
+            "predicted_top_kpi": predicted_top.get((scenario, label), ""),
+            "scope_match": predicted_top.get((scenario, label), "") == consensus,
+            "meets_criterion": bool(
+                agreement >= STABILITY_SEED_FRACTION
+                and consensus_rows["n_samples"].min() >= MIN_CLASS_SAMPLES
+            ),
+        })
+
+    table = pd.DataFrame(rows, columns=columns)
+    table["resolution_class"] = pd.Categorical(table["resolution_class"], CLASSES_BY_CONFIG[num_classes], ordered=True)
+    return table.sort_values(["scenario", "resolution_class"]).reset_index(drop=True)
 
 
 def comparison_table(importance: pd.DataFrame, permutation: pd.DataFrame) -> pd.DataFrame:
@@ -517,9 +595,10 @@ def markdown_table(frame: pd.DataFrame) -> str:
 
 
 def plot_share(importance: pd.DataFrame, num_classes: int, output_dir: Path, mode: str) -> None:
+    """Grouped bars of the mean share per KPI and scenario, one panel per class count."""
     subset = importance[importance["num_classes"] == num_classes]
     averaged = subset.groupby(["scenario", "feature"], as_index=False)["share"].mean()
-    plt.figure(figsize=(9, 4.5))
+    figure = plt.figure(figsize=(9, 4.5))
     sns.barplot(data=averaged, x="feature", y="share", hue="scenario", palette="viridis")
     plt.title(f"Mean absolute SHAP share per KPI - {num_classes} classes ({mode})", fontsize=12)
     plt.xlabel("KPI")
@@ -529,6 +608,7 @@ def plot_share(importance: pd.DataFrame, num_classes: int, output_dir: Path, mod
     output_dir.mkdir(parents=True, exist_ok=True)
     plt.savefig(output_dir / f"shap_share_classes_{num_classes}.png", dpi=300)
     plt.savefig(output_dir / f"shap_share_classes_{num_classes}.pdf", dpi=300)
+    plt.close(figure)
     plt.close()
 
 
@@ -559,6 +639,7 @@ def write_summary(
     path: Path,
     importance: pd.DataFrame,
     stability: pd.DataFrame,
+    per_class: pd.DataFrame,
     across_classes: pd.DataFrame,
     mobility: pd.DataFrame,
     classes: list[int],
@@ -581,9 +662,14 @@ def write_summary(
         "",
         f"- Model: `{args.model}`; class counts: {classes}; scenarios: {stability['scenario'].nunique()}.",
         f"- Seeds: {seed_note}; attribution sample: up to {args.n_shap} rows of the held-out split per run.",
+        "- One seed drives the train/test split, the model initialization, the attribution sample, the",
+        "  bootstrap and the permutation, so the interval across seeds covers all of them together.",
         f"- Background: `{args.perturbation}` ({background_note}).",
         "- Multiclass aggregation: mean of the absolute contribution over classes, per sample,",
-        "  then mean over samples. Per-class values are reported separately.",
+        "  then mean over samples.",
+        f"- Per-class reading: contribution toward each class, restricted to the sessions of that class",
+        f"  (`sample_scope = \"{PER_CLASS_SCOPE}\"`). The whole-sample and the prediction-conditioned",
+        "  readings are in `shap_per_class.csv` and in the sensitivity line of each class table.",
         "- Direction and dependence: signed contribution toward the most frequent predicted class",
         "  of the sample, declared per run in `reference_class`.",
         "- Families: `power` (RSRP, RSSI) and `quality` (RSRQ, SNR, CQI).",
@@ -616,7 +702,7 @@ def write_summary(
         verdict = stability_criterion_table(importance, num_classes, complete_grid)
         lines += [
             (
-                f"Criterion R2: top KPI in at least {R2_SEED_FRACTION:.0%} of the seeds "
+                f"Stability criterion: top KPI in at least {STABILITY_SEED_FRACTION:.0%} of the seeds "
                 "and 3 of the 4 scenarios."
             ),
             "",
@@ -631,16 +717,43 @@ def write_summary(
         met = verdict[verdict["meets_criterion"]]
         if met.empty:
             lines += [
-                "Verdict: no single KPI meets R2 in this class count. The contribution becomes the",
-                "measured instability itself.",
+                "Verdict: no single KPI meets the stability criterion in this class count. The",
+                "contribution becomes the measured instability itself.",
                 "",
             ]
         else:
             lines += [
-                f"Verdict: R2 is met by {', '.join(met['kpi'])}. Report the ranking with the seed",
+                f"Verdict: the criterion is met by {', '.join(met['kpi'])}. Report the ranking with the seed",
                 "agreement and the permutation check in the same table.",
                 "",
             ]
+
+    class_tables = {num_classes: class_verdict_table(per_class, num_classes) for num_classes in classes}
+    if any(not table.empty for table in class_tables.values()):
+        lines += [
+            "## Ranking per class",
+            "",
+            "Contribution toward each class, restricted to the sessions of that class",
+            f"(`sample_scope = \"{PER_CLASS_SCOPE}\"`). `seed_agreement` is the fraction of seeds in which the",
+            "same KPI leads inside the class, `top_gap_pp` is the margin over the runner-up in percentage",
+            "points, and `predicted_top_kpi` repeats the reading conditioned on the prediction, so a",
+            "mismatch with `scope_match = False` exposes how much the answer depends on that choice.",
+            f"`meets_criterion` also requires at least {MIN_CLASS_SAMPLES} sessions of the class in every seed,",
+            "so a rare class is not ranked on a handful of rows.",
+            "",
+        ]
+        for num_classes in classes:
+            table = class_tables[num_classes]
+            if num_classes == 2:
+                lines += [
+                    f"### {num_classes} classes",
+                    "",
+                    "The two class columns are symmetric by construction, so the per-class values repeat",
+                    "the global ranking and the table is omitted.",
+                    "",
+                ]
+            elif not table.empty:
+                lines += [f"### {num_classes} classes", "", markdown_table(table), ""]
 
     if len(classes) > 1:
         lines += [
@@ -711,15 +824,18 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="SHAP TreeExplainer attribution of the radio KPIs")
     parser.add_argument("--model", default=DEFAULT_MODEL, choices=sorted(MODEL_OPTIMIZERS),
                         help="Tree model to explain (default: %(default)s).")
-    parser.add_argument("--classes", type=int, nargs="+", choices=[2, 4, 6], default=list(DEFAULT_CLASSES))
-    parser.add_argument("--scenarios", nargs="+", default=list(DEFAULT_SCENARIOS), choices=list(DEFAULT_SCENARIOS))
+    parser.add_argument("--classes", type=int, nargs="+", choices=[2, 4, 6], default=list(DEFAULT_CLASSES),
+                        help="Class counts to run (default: %(default)s).")
+    parser.add_argument("--scenarios", nargs="+", default=list(DEFAULT_SCENARIOS), choices=list(DEFAULT_SCENARIOS),
+                        help="Scenarios to run (default: all four).")
     parser.add_argument("--seeds", type=int, nargs="+", default=None,
                         help="Explicit seeds; the default is the fixed five-seed list.")
     parser.add_argument("--n-seeds", type=positive_int, default=None,
                         help="Number of seeds generated from --master-seed.")
     parser.add_argument("--master-seed", type=int, default=DEFAULT_MASTER_SEED,
                         help="Master seed for --n-seeds (default: %(default)s).")
-    parser.add_argument("--n-shap", type=positive_int, default=1000, help="Attribution sample size per run.")
+    parser.add_argument("--n-shap", type=positive_int, default=1000,
+                        help="Attribution sample size per run (default: %(default)s).")
     parser.add_argument("--n-bootstrap", type=non_negative_int, default=DEFAULT_BOOTSTRAP,
                         help="Resamples of the explained rows; 0 disables the bootstrap check.")
     parser.add_argument("--n-trials", type=int, default=0,
@@ -833,7 +949,7 @@ def main() -> None:
     across_classes.to_csv(output_dir / "shap_across_class_counts.csv", index=False)
     mobility.to_csv(output_dir / "shap_across_mobility.csv", index=False)
     write_run_config(output_dir / "run_config.json", args, params_by_config)
-    write_summary(output_dir / "summary.md", importance, stability, across_classes, mobility,
+    write_summary(output_dir / "summary.md", importance, stability, per_class, across_classes, mobility,
                   args.classes, seed_note, mode, args)
 
     print(f"\n[OK] Attribution tables and summary written to: {output_dir}")
