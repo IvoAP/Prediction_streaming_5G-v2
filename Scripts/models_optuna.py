@@ -30,12 +30,13 @@ class XGBoostWrapper(BaseEstimator, ClassifierMixin):
     Wrapper for XGBoost to handle arbitrary string target labels and maintain sklearn compatibility.
     Uses tree_method='hist' for fast histogram-based execution.
     """
-    def __init__(self, **xgb_params):
+    def __init__(self, random_state=42, **xgb_params):
         self.xgb_params = xgb_params
+        self.random_state = random_state
         self.model = XGBClassifier(
             **xgb_params,
             tree_method="hist",
-            random_state=42,
+            random_state=random_state,
             eval_metric="mlogloss",
             n_jobs=-1,
         )
@@ -64,11 +65,12 @@ class CatBoostWrapper(BaseEstimator, ClassifierMixin):
     """
     Wrapper for CatBoostClassifier with silent output and multi-threading.
     """
-    def __init__(self, **cb_params):
+    def __init__(self, random_state=42, **cb_params):
         self.cb_params = cb_params
+        self.random_state = random_state
         self.model = CatBoostClassifier(
             **cb_params,
-            random_seed=42,
+            random_seed=random_state,
             verbose=False,
             thread_count=-1,
         )
@@ -294,7 +296,7 @@ MODEL_OPTIMIZERS = {
 }
 
 
-def build_final_model(model_name: str, best_params: dict):
+def build_final_model(model_name: str, best_params: dict, random_state: int = 42):
     """
     Constructs the pipeline using the best hyperparams found by Optuna.
     """
@@ -303,37 +305,37 @@ def build_final_model(model_name: str, best_params: dict):
     if model_name == "DecisionTree":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", DecisionTreeClassifier(**params, random_state=42))
+            ("classifier", DecisionTreeClassifier(**params, random_state=random_state))
         ])
 
     elif model_name == "RandomForest":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", RandomForestClassifier(**params, random_state=42, n_jobs=-1))
+            ("classifier", RandomForestClassifier(**params, random_state=random_state, n_jobs=-1))
         ])
 
     elif model_name == "ExtraTrees":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", ExtraTreesClassifier(**params, random_state=42, n_jobs=-1))
+            ("classifier", ExtraTreesClassifier(**params, random_state=random_state, n_jobs=-1))
         ])
 
     elif model_name == "LightGBM":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", LGBMClassifier(**params, random_state=42, verbosity=-1, n_jobs=-1))
+            ("classifier", LGBMClassifier(**params, random_state=random_state, verbosity=-1, n_jobs=-1))
         ])
 
     elif model_name == "XGBoost":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", XGBoostWrapper(**params))
+            ("classifier", XGBoostWrapper(random_state=random_state, **params))
         ])
 
     elif model_name == "CatBoost":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median")),
-            ("classifier", CatBoostWrapper(**params))
+            ("classifier", CatBoostWrapper(random_state=random_state, **params))
         ])
 
     else:

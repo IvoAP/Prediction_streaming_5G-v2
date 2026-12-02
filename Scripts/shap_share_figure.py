@@ -1,0 +1,134 @@
+"""Bar charts of the mean |SHAP| share per KPI, with the interval across seeds.
+
+Reads the per-seed attribution written by `Scripts/shap_analysis.py`. Each bar is
+the mean over seeds and its whisker the 2.5th to 97.5th percentile over seeds, so
+the figure shows the spread across runs and not only the central value.
+"""
+
+import argparse
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+DEFAULT_CLASSES = (2, 4, 6)
+SCENARIOS = ("Amazon Static", "Amazon Driving", "Netflix Static", "Netflix Driving")
+DARK_COLOR = "#1F4E79"
+LIGHT_COLOR = "#9DC3E6"
+GRID_COLOR = "#DDDDDD"
+ERROR_COLOR = "#333333"
+CI_QUANTILES = (0.025, 0.975)
+X_TICKS = np.arange(0, 31, 5)
+X_LIMIT = (0, 34)
+VALUE_OFFSET = 1.1
+BAR_HEIGHT = 0.62
+FIGURE_INCHES = (8.0934, 5.8834)
+LAYOUT = {
+    "left": 0.0729,
+    "right": 0.9877,
+    "bottom": 0.0884,
+    "top": 0.9507,
+    "wspace": 0.1924,
+    "hspace": 0.1680,
+}
+TITLE_SIZE = 10
+LABEL_SIZE = 9
+VALUE_SIZE = 8
+RESULTS_DIR = Path("Results") / "shap"
+OUTPUT_DIR = RESULTS_DIR / "figures"
+
+
+def draw_panel(ax: plt.Axes, block: pd.DataFrame, title: str, show_xlabel: bool) -> None:
+    """Draw one scenario panel: descending bars, the top KPI highlighted, and the seed interval."""
+    grouped = block.groupby("feature")["share"]
+    means = grouped.mean().sort_values(ascending=False) * 100
+    quantiles = grouped.quantile(list(CI_QUANTILES)).unstack()
+    low = quantiles[CI_QUANTILES[0]].reindex(means.index).to_numpy() * 100
+    high = quantiles[CI_QUANTILES[1]].reindex(means.index).to_numpy() * 100
+
+    positions = np.arange(len(means))[::-1]
+    ax.barh(
+        positions,
+        means.to_numpy(),
+        height=BAR_HEIGHT,
+        color=[DARK_COLOR] + [LIGHT_COLOR] * (len(means) - 1),
+    )
+    ax.errorbar(
+        means,
+        positions,
+        xerr=[means - low, high - means],
+        fmt="none",
+        ecolor=ERROR_COLOR,
+        elinewidth=1.0,
+        capsize=2.4,
+        capthick=1.0,
+    )
+    for position, value in zip(positions, means):
+        ax.text(
+            value - VALUE_OFFSET,
+            position,
+            f"{value:.1f}",
+            ha="right",
+            va="center",
+            color="white",
+            fontsize=VALUE_SIZE,
+            fontweight="bold",
+        )
+
+    ax.set_yticks(positions, means.index, fontsize=TITLE_SIZE)
+    ax.set_xticks(X_TICKS)
+    ax.tick_params(axis="x", labelsize=TITLE_SIZE)
+    ax.set_xlim(*X_LIMIT)
+    ax.set_title(title, fontsize=TITLE_SIZE)
+    ax.grid(axis="x", color=GRID_COLOR, linewidth=0.5)
+    ax.set_axisbelow(True)
+    if show_xlabel:
+        ax.set_xlabel("Share of total mean |SHAP| (%)", fontsize=LABEL_SIZE)
+    else:
+        ax.tick_params(labelbottom=False)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Draw the per-KPI SHAP share figures.")
+    parser.add_argument("--classes", type=int, nargs="+", choices=[2, 4, 6], default=list(DEFAULT_CLASSES),
+                        help="Class counts to draw (default: %(default)s).")
+    parser.add_argument("--smote", dest="use_smote", action="store_true",
+                        help="Read the With_SMOTE results instead of Without_SMOTE.")
+    parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR,
+                        help="Directory holding classes_{n} (default: %(default)s).")
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR,
+                        help="Directory for the PNG and PDF files (default: %(default)s).")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    mode = "With_SMOTE" if args.use_smote else "Without_SMOTE"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    figure, axes = plt.subplots(2, 2, figsize=FIGURE_INCHES)
+    figure.subplots_adjust(**LAYOUT)
+
+    for num_classes in args.classes:
+        path = args.results_dir / f"classes_{num_classes}" / mode / "shap_importance.csv"
+        if not path.exists():
+            raise FileNotFoundError(f"{path} not found; run Scripts.shap_analysis for {num_classes} classes first")
+        frame = pd.read_csv(path)
+        for ax, scenario in zip(axes.ravel(), SCENARIOS):
+            draw_panel(ax, frame[frame["scenario"] == scenario], scenario, show_xlabel=ax in axes[1])
+
+        stem = args.output_dir / f"shap-share-{num_classes}-classes"
+        figure.savefig(f"{stem}.png", dpi=300)
+        figure.savefig(f"{stem}.pdf", dpi=300)
+        print(f"-> {num_classes} classes: {stem}.png, {stem}.pdf")
+
+        for ax in axes.ravel():
+            ax.clear()
+
+    plt.close(figure)
+
+
+if __name__ == "__main__":
+    main()
