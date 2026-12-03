@@ -152,12 +152,7 @@ def run_fingerprint(args: argparse.Namespace, num_classes: int, seed: int, param
 
 def load_cached_run(path: Path, fingerprint: dict) -> dict | None:
     """Cached run, when the file exists and was produced by the same configuration."""
-    if not path.exists():
-        return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
+    payload = read_cache_json(path)
     if payload.get("fingerprint") != fingerprint:
         return None
     run = payload["run"]
@@ -166,20 +161,32 @@ def load_cached_run(path: Path, fingerprint: dict) -> dict | None:
     return run
 
 
+def read_cache_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, default=str), encoding="utf-8")
+    temporary.replace(path)
+
+
 def save_cached_run(path: Path, fingerprint: dict, run: dict) -> None:
     """Atomic write, so an interrupted run leaves no half file behind."""
-    payload = {
+    write_json_atomic(path, {
         "fingerprint": fingerprint,
         "run": {
             **{key: value for key, value in run.items() if key not in ("mean_abs", "dominance")},
             "mean_abs": [float(value) for value in run["mean_abs"]],
             "dominance": [float(value) for value in run["dominance"]],
         },
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, default=str), encoding="utf-8")
-    temporary.replace(path)
+    })
 
 
 def multiclass_aggregation(values: np.ndarray) -> np.ndarray:
@@ -928,9 +935,7 @@ def main() -> None:
 
     params_cache_path = output_dir / CACHE_DIR_NAME / f"params_{mode}.json"
     tuning = {"model": args.model, "n_trials": args.n_trials}
-    stored_params = (
-        json.loads(params_cache_path.read_text(encoding="utf-8")) if params_cache_path.exists() else {}
-    )
+    stored_params = read_cache_json(params_cache_path)
     tuned_params = stored_params.get("params", {}) if stored_params.get("tuning") == tuning else {}
 
     importance_rows: list[dict] = []
@@ -955,11 +960,7 @@ def main() -> None:
                 del X_train, y_train
                 gc.collect()
                 tuned_params[config_key] = params
-                params_cache_path.parent.mkdir(parents=True, exist_ok=True)
-                params_cache_path.write_text(
-                    json.dumps({"tuning": tuning, "params": tuned_params}, indent=2, default=str),
-                    encoding="utf-8",
-                )
+                write_json_atomic(params_cache_path, {"tuning": tuning, "params": tuned_params})
             params_by_config[config_key] = params
 
             runs = []
